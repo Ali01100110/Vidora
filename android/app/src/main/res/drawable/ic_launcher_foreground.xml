@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Vidora mark: a bold "V" that is also a download arrow, over a tray. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:pathData="M37,38 L54,57 L71,38"
+        android:strokeColor="#FFFFFFFF" android:strokeWidth="11"
+        android:strokeLineCap="round" android:strokeLineJoin="round"/>
+    <path android:pathData="M39,71 L69,71"
+        android:strokeColor="#FFFFFFFF" android:strokeWidth="8"
+        android:strokeLineCap="round"/>
+</vector>
