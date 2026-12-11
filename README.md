@@ -81,6 +81,12 @@ or TikTok.
 
 ## License
 
-[GPL-3.0](LICENSE). Built on [yt-dlp](https://github.com/yt-dlp/yt-dlp) (Unlicense),
+Copyright © 2026 Ali Haidar Farhat.
+
+Vidora is **free**. The only official source is this repository: if someone asks you to pay
+for Vidora, it isn't from me. Modified versions must not use the Vidora name or icon or
+claim to be the official app.
+
+Licensed under [GPL-3.0](LICENSE). Built on [yt-dlp](https://github.com/yt-dlp/yt-dlp) (Unlicense),
 [youtubedl-android](https://github.com/yausername/youtubedl-android) (GPL-3.0) and
 [FFmpeg](https://ffmpeg.org) (GPL).
