@@ -6,6 +6,7 @@ import '../l10n.dart';
 import '../models.dart';
 import '../native_bridge.dart';
 import '../widgets/options_list.dart';
+import '../widgets/photo_chooser.dart';
 
 class DownloadPage extends StatelessWidget {
   const DownloadPage({
@@ -105,10 +106,43 @@ class DownloadPage extends StatelessWidget {
               Text(c.detail),
             ]),
           ),
+        // Don't make the user wait for the lookup: these work straight away.
+        if (c.canQuickDownload) ...[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
+            child: Text(_t('download_now'), style: Theme.of(context).textTheme.titleSmall),
+          ),
+          OptionsList(
+            options: quickOptions(),
+            preferred: quickPreferred(c.settings.defaultQuality),
+            onPick: (o) async {
+              final err = await c.downloadQuick(o);
+              if (err != null) {
+                onMessage(err);
+              } else {
+                onQueued();
+              }
+            },
+          ),
+        ],
         if (info != null && c.phase == Phase.choosing) ...[
           _InfoCard(info: info, onClose: c.clear),
           const SizedBox(height: 12),
-          if (info.isPlaylist) ...[
+          if (info.photos.isNotEmpty)
+            PhotoChooser(
+              photos: info.photos,
+              selected: c.selected,
+              onToggle: c.togglePhoto,
+              onDownload: () async {
+                final err = await c.downloadPhotos();
+                if (err != null) {
+                  onMessage(err);
+                } else {
+                  onQueued();
+                }
+              },
+            )
+          else if (info.isPlaylist) ...[
             PlaylistDownloadButton(
               count: c.selected.length,
               options: c.playlistOptionsWithSizes,

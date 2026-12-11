@@ -31,6 +31,9 @@
 - Built-in player with background audio for music.
 - Storage tools: free space, delete all audio, delete downloads older than 30 days.
 
+**Photos**
+- Share an Instagram, X, TikTok or Pinterest post with pictures: tick the ones you want and save them to Pictures/Vidora.
+
 **WhatsApp status saver**
 - See the photo and video statuses you've watched, save them to the Gallery, share them.
 - Works with WhatsApp and WhatsApp Business. Asks once for access to the statuses folder only.

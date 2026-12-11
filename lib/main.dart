@@ -149,10 +149,6 @@ class _HomeShellState extends State<HomeShell> {
   /// A link arrived (Share menu or clipboard): show the Download tab and look it up.
   Future<void> _onShared(String url) async {
     setState(() => _tab = 0);
-    if (c.busy) {
-      _snack(t('busy_wait'));
-      return;
-    }
     _linkController.text = url;
     final err = await c.fetch(url);
     if (err != null) _snack(err);

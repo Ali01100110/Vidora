@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../app_controller.dart';
 import '../l10n.dart';
 import '../models.dart';
+import '../native_bridge.dart';
 import '../widgets/selection_bar.dart';
 import 'player_page.dart';
 
@@ -40,12 +41,19 @@ class _LibraryPageState extends State<LibraryPage> {
   }
 
   Future<void> _play(SavedItem item) async {
+    if (item.isImage) {
+      final err = await c.open(item); // the phone's gallery shows pictures
+      if (err != null) widget.onMessage(err);
+      return;
+    }
     if (!await c.fileExists(item)) {
       widget.onMessage(t('file_missing'));
       return;
     }
     if (!mounted) return;
-    final items = filterLibrary(c.library, query: _search.text, type: _type, sort: _sort);
+    final items = filterLibrary(c.library, query: _search.text, type: _type, sort: _sort)
+        .where((i) => !i.isImage)
+        .toList();
     await Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => PlayerPage(controller: c, items: items, start: items.indexOf(item).clamp(0, items.length)),
@@ -186,6 +194,7 @@ class _LibraryPageState extends State<LibraryPage> {
                                   (LibraryType.all, 'all'),
                                   (LibraryType.video, 'videos_filter'),
                                   (LibraryType.audio, 'audio_filter'),
+                                  (LibraryType.photo, 'photos_filter'),
                                 ])
                                   Padding(
                                     padding: const EdgeInsetsDirectional.only(end: 6),
@@ -265,7 +274,7 @@ class _LibraryPageState extends State<LibraryPage> {
         padding: const EdgeInsetsDirectional.fromSTEB(16, 8, 4, 8),
         child: Row(
           children: [
-            _Thumb(thumbnail: item.thumbnail, audio: item.isAudio, selected: _selecting ? selected : null),
+            _Thumb(thumbnail: item.thumbnail, audio: item.isAudio, photo: item.isImage, selected: _selecting ? selected : null),
             const SizedBox(width: 12),
             Expanded(
               child: Column(
@@ -357,7 +366,7 @@ class _JobTile extends StatelessWidget {
             : t('job_starting'),
       'saving' => t('job_saving'),
       'paused' => '${t('job_paused')} · ${pct.toStringAsFixed(0)}%',
-      'failed' => job.error ?? t('job_failed'),
+      'failed' => job.error == null ? t('job_failed') : NativeBridge.friendlyError(job.error!),
       'cancelled' => t('job_cancelled'),
       _ => job.state,
     };
@@ -430,7 +439,8 @@ class _JobTile extends StatelessWidget {
 }
 
 class _Thumb extends StatelessWidget {
-  const _Thumb({required this.thumbnail, required this.audio, this.small = false, this.selected});
+  const _Thumb({required this.thumbnail, required this.audio, this.photo = false, this.small = false, this.selected});
+  final bool photo;
   final String? thumbnail;
   final bool audio;
   final bool small;
@@ -443,7 +453,7 @@ class _Thumb extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final placeholder = Container(
       color: scheme.surfaceContainerHighest,
-      child: Icon(audio ? Icons.music_note : Icons.movie, color: scheme.outline),
+      child: Icon(audio ? Icons.music_note : (photo ? Icons.image : Icons.movie), color: scheme.outline),
     );
     return ClipRRect(
       borderRadius: BorderRadius.circular(8),
@@ -462,7 +472,7 @@ class _Thumb extends StatelessWidget {
                 color: scheme.primary.withValues(alpha: 0.55),
                 child: Icon(Icons.check_circle, color: scheme.onPrimary, size: 30),
               )
-            else if (!small)
+            else if (!small && !photo)
               Center(
                 child: CircleAvatar(
                   radius: 14,

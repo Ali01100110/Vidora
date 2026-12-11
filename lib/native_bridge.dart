@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 
+import 'l10n.dart';
 import 'models.dart';
 import 'video_downloader.dart' show DownloadException;
 import 'web_extractor.dart';
@@ -130,20 +131,26 @@ class NativeBridge {
 
   /// Title, channel and thumbnail from YouTube's oEmbed API: well under a second,
   /// so the card appears while yt-dlp is still working. No qualities.
-  Future<MediaInfo?> youtubePreview(String url) async {
+  Future<MediaInfo?> youtubePreview(String url) =>
+      _oEmbed(url, Uri.https('www.youtube.com', '/oembed', {'url': url, 'format': 'json'}), 'Youtube');
+
+  Future<MediaInfo?> tiktokPreview(String url) =>
+      _oEmbed(url, Uri.https('www.tiktok.com', '/oembed', {'url': url}), 'TikTok');
+
+  Future<MediaInfo?> _oEmbed(String url, Uri endpoint, String site) async {
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 4);
     try {
-      final req = await client.getUrl(Uri.https('www.youtube.com', '/oembed', {'url': url, 'format': 'json'}));
+      final req = await client.getUrl(endpoint);
       final res = await req.close().timeout(const Duration(seconds: 5));
       if (res.statusCode != 200) return null;
       final j = jsonDecode(await res.transform(utf8.decoder).join());
       if (j is! Map) return null;
       return MediaInfo(
         url: url,
-        title: (j['title'] as String?) ?? 'Video',
+        title: (j['title'] as String?)?.isNotEmpty == true ? j['title'] as String : 'Video',
         uploader: j['author_name'] as String?,
         thumbnail: j['thumbnail_url'] as String?,
-        site: 'Youtube',
+        site: site,
         options: const [],
       );
     } catch (_) {
@@ -181,6 +188,8 @@ class NativeBridge {
     required bool audio,
     String? treeUri,
     required String source,
+    bool needsDetails = false,
+    bool image = false,
   }) async {
     _requireAndroid();
     try {
@@ -194,6 +203,8 @@ class NativeBridge {
             'audio': audio,
             'treeUri': treeUri,
             'source': source,
+            'needsDetails': needsDetails,
+            'image': image,
           }) ??
           '';
     } on PlatformException catch (e) {
@@ -375,17 +386,11 @@ class NativeBridge {
   }
 
   /// Pulls the first http(s) link out of shared text like "Watch this! https://…".
-  static String? extractUrl(String text) =>
-      RegExp(r'https?://[^\s<>"]+').firstMatch(text)?.group(0);
+  static String? extractUrl(String text) => findLink(text);
 
   static String friendlyError(String raw) {
-    final lower = raw.toLowerCase();
-    if (lower.contains('canceled') || lower.contains('cancelled')) return 'Download cancelled.';
-    if (lower.contains('unsupported url')) return 'This site isn\'t supported.';
-    if (lower.contains('private')) return 'This video is private.';
-    if (lower.contains('http error 403') || lower.contains('unable to download')) {
-      return 'The site blocked the download. Try again in a minute.';
-    }
+    final key = errorKey(raw);
+    if (key != null) return t(key);
     final errors = raw.split('\n').where((l) => l.contains('ERROR')).toList();
     final line = errors.isNotEmpty ? errors.last : raw.split('\n').first;
     return line.replaceFirst(RegExp(r'^.*?ERROR:\s*'), '').trim();
@@ -394,5 +399,8 @@ class NativeBridge {
 
 /// yt-dlp couldn't read the page; the browser fallback may still work.
 class YtDlpException extends DownloadException {
-  YtDlpException(String raw) : super(NativeBridge.friendlyError(raw));
+  YtDlpException(this.raw) : super(NativeBridge.friendlyError(raw));
+
+  /// yt-dlp's own words.
+  final String raw;
 }

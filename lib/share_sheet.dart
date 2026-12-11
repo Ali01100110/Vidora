@@ -7,7 +7,9 @@ import 'l10n.dart';
 import 'main.dart' show appTheme, themeModeOf, appLocalizations;
 import 'models.dart';
 import 'native_bridge.dart';
+import 'photo_extractor.dart';
 import 'widgets/options_list.dart';
+import 'widgets/photo_chooser.dart';
 
 /// The popup shown over other apps after Share → Save Videos.
 /// Runs in ShareActivity (its own Flutter engine, entry point `shareMain`).
@@ -53,6 +55,7 @@ class _ShareSheetState extends State<ShareSheet> with SingleTickerProviderStateM
   _SheetState _state = _SheetState.loading;
   String _message = '';
   QualityOption? _picked;
+  String? _link;
   Timer? _autoTimer;
 
   AppController get c => widget.controller;
@@ -80,9 +83,32 @@ class _ShareSheetState extends State<ShareSheet> with SingleTickerProviderStateM
   }
 
   Future<void> _load(String url) async {
+    _autoTimer?.cancel();
+    final quick = quickPreferred(c.settings.defaultQuality);
+    // A short link may lead to a photo post, which needs choosing instead.
+    if (quick != null && isShortLink(Uri.parse(url))) {
+      setState(() => _state = _SheetState.loading);
+      url = await resolveLink(url);
+      if (!mounted) return;
+    }
+    // A default quality and a single-video link: nothing to look up first.
+    if (quick != null && isSingleVideoLink(Uri.parse(url))) {
+      setState(() {
+        _link = url;
+        _picked = quick;
+        _state = _SheetState.autoStarting;
+      });
+      _autoTimer = Timer(const Duration(milliseconds: 1600), () => _pickQuick(quick));
+      return;
+    }
+    _link = url;
+    await _lookUp(url);
+  }
+
+  Future<void> _lookUp(String url) async {
     setState(() => _state = _SheetState.loading);
     final err = await c.fetch(url);
-    if (!mounted) return;
+    if (!mounted || _state == _SheetState.started) return;
     if (err != null) {
       _fail(err);
       return;
@@ -111,7 +137,38 @@ class _ShareSheetState extends State<ShareSheet> with SingleTickerProviderStateM
 
   void _changeQuality() {
     _autoTimer?.cancel();
-    setState(() => _state = _SheetState.choosing);
+    if (c.info == null) {
+      // Started without a lookup: do it now to show the real list.
+      _lookUp(_link!);
+    } else {
+      setState(() => _state = _SheetState.choosing);
+    }
+  }
+
+  Future<void> _pickPhotos() async {
+    final err = await c.downloadPhotos();
+    if (!mounted) return;
+    if (err != null) {
+      _fail(err);
+      return;
+    }
+    setState(() => _state = _SheetState.started);
+    await Future.delayed(const Duration(milliseconds: 1100));
+    await _close();
+  }
+
+  Future<void> _pickQuick(QualityOption option) async {
+    _autoTimer?.cancel();
+    setState(() => _picked = option);
+    final err = await c.downloadQuick(option, link: _link);
+    if (!mounted) return;
+    if (err != null) {
+      _fail(err);
+      return;
+    }
+    setState(() => _state = _SheetState.started);
+    await Future.delayed(const Duration(milliseconds: 1100));
+    await _close();
   }
 
   void _fail(String msg) => setState(() {
@@ -218,6 +275,15 @@ class _ShareSheetState extends State<ShareSheet> with SingleTickerProviderStateM
             const CircularProgressIndicator(),
             const SizedBox(height: 14),
             Text(c.detail.isEmpty ? t('getting_details') : c.detail),
+            if (c.canQuickDownload) ...[
+              const SizedBox(height: 18),
+              Text(t('download_now'), style: Theme.of(context).textTheme.titleSmall),
+              const SizedBox(height: 8),
+              Wrap(spacing: 8, alignment: WrapAlignment.center, children: [
+                for (final o in quickOptions())
+                  ActionChip(label: Text(c.optionLabel(o)), onPressed: () => _pickQuick(o)),
+              ]),
+            ],
           ]),
         ),
       _SheetState.error => Padding(
@@ -244,7 +310,10 @@ class _ShareSheetState extends State<ShareSheet> with SingleTickerProviderStateM
       _SheetState.autoStarting => Padding(
           padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
           child: Column(mainAxisSize: MainAxisSize.min, children: [
-            _videoHeader(scheme),
+            if (c.info != null)
+              _videoHeader(scheme)
+            else
+              Text(_link ?? '', maxLines: 2, overflow: TextOverflow.ellipsis, textDirection: TextDirection.ltr),
             const SizedBox(height: 18),
             const LinearProgressIndicator(),
             const SizedBox(height: 12),
@@ -267,7 +336,9 @@ class _ShareSheetState extends State<ShareSheet> with SingleTickerProviderStateM
       children: [
         _videoHeader(scheme),
         const SizedBox(height: 8),
-        if (info.isPlaylist) ...[
+        if (info.photos.isNotEmpty)
+          PhotoChooser(photos: info.photos, selected: c.selected, onToggle: c.togglePhoto, onDownload: _pickPhotos)
+        else if (info.isPlaylist) ...[
           PlaylistDownloadButton(
             count: c.selected.length,
             options: c.playlistOptionsWithSizes,

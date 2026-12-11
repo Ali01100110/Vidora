@@ -1,6 +1,7 @@
 package com.savevideos.save_videos
 
 import android.content.Context
+import android.util.Log
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -17,9 +18,9 @@ class Job(
     val id: String,
     val url: String,
     var options: List<List<String>>,
-    val infoPath: String?,
-    val title: String,
-    val thumbnail: String?,
+    var infoPath: String?,
+    var title: String,
+    var thumbnail: String?,
     var quality: String,
     val audio: Boolean,
     val treeUri: String?,
@@ -33,6 +34,15 @@ class Job(
     @Volatile var resultUri: String? = null
     @Volatile var resultMime: String? = null
     @Volatile var stopReason: String? = null // "pause" or "cancel" while running
+
+    /** Queued straight from a link, before any lookup: take title/thumbnail from yt-dlp. */
+    var needsDetails = false
+
+    /** A picture, fetched directly instead of through yt-dlp. */
+    var image = false
+
+    /** Recovery steps already used, so each is tried once. */
+    val tried = HashSet<String>()
 
     val isActive get() = state == "queued" || state == "waiting_wifi" || state == "running" || state == "saving"
 
@@ -156,8 +166,13 @@ object JobManager {
         pool.execute {
             try {
                 val options = job.options.toMutableList()
+                // A direct file the browser found: its server expects the same browser identity.
+                if (job.url != job.source) options.addAll(Recovery.browserHeaders(job.url, job.source))
+                if (job.needsDetails) options.add(listOf("--write-info-json"))
                 var last = 0L
-                var file = Ytdl.download(app, job.url, job.id, options, job.infoPath) { p, eta ->
+                var file = if (job.image) {
+                    ImageDownload.fetch(job.url, job.source, Ytdl.jobDir(app, job.id))
+                } else Ytdl.download(app, job.url, job.id, options, job.infoPath) { p, eta ->
                     job.progress = p
                     job.eta = eta
                     val now = System.currentTimeMillis()
@@ -171,8 +186,11 @@ object JobManager {
                 }
 
                 job.state = "saving"
+                if (job.needsDetails) readDetails(job)
                 changed()
-                val name = MediaSaver.displayName(file)
+                // A direct address has a meaningless file name: use the post's title.
+                val name = if (job.url != job.source) MediaSaver.titledName(job.title, file)
+                else MediaSaver.displayName(file)
                 val mime = MediaSaver.mimeFor(name.substringAfterLast('.', "mp4"))
                 val audio = job.audio || mime.startsWith("audio/")
                 val size = file.length()
@@ -206,7 +224,11 @@ object JobManager {
                     }
                     else -> {
                         val msg = e.message ?: ""
-                        if (msg.contains("subtitles", ignoreCase = true) && job.options.any { it.firstOrNull() in SUB_OPTIONS }) {
+                        Log.w("SaveVideos", "download failed: ${Ytdl.shortError(e)}  ${job.url}")
+                        if (Recovery.retry(app, job, msg)) {
+                            job.state = "queued"
+                            job.progress = 0f
+                        } else if (msg.contains("subtitles", ignoreCase = true) && job.options.any { it.firstOrNull() in SUB_OPTIONS }) {
                             // Subtitles are a bonus: YouTube often rate-limits them (HTTP 429).
                             // Retry the same job without them rather than losing the video.
                             job.options = job.options.filter { it.firstOrNull() !in SUB_OPTIONS }
@@ -223,6 +245,18 @@ object JobManager {
                 job.stopReason = null
                 schedule()
             }
+        }
+    }
+
+    /** Title and thumbnail for a job queued without a lookup. */
+    private fun readDetails(job: Job) {
+        try {
+            val file = Ytdl.jobDir(app, job.id).listFiles()?.firstOrNull { it.name.endsWith(".info.json") } ?: return
+            val j = JSONObject(file.readText())
+            j.optString("title").trim().takeIf { it.isNotEmpty() }?.let { job.title = it.take(200) }
+            j.optString("thumbnail").takeIf { it.startsWith("http") }?.let { job.thumbnail = it }
+        } catch (e: Exception) {
+            Log.w("SaveVideos", "no details for ${job.url}", e)
         }
     }
 

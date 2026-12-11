@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:save_videos/photo_extractor.dart';
 import 'package:save_videos/app_controller.dart';
 import 'package:save_videos/l10n.dart';
 import 'package:save_videos/main.dart';
@@ -188,6 +189,82 @@ void main() {
       expect(siteName('FacebookReel'), 'Facebook');
       expect(siteName('Youtube'), 'Youtube');
       expect(siteName(null), isNull);
+    });
+
+    test('links in shared text', () {
+      expect(findLink('Look! https://vm.tiktok.com/ZMabc/.'), 'https://vm.tiktok.com/ZMabc/');
+      expect(findLink('vt.tiktok.com/ZSxyz/ so funny'), 'https://vt.tiktok.com/ZSxyz/');
+      expect(findLink('(https://youtu.be/abc)'), 'https://youtu.be/abc');
+      expect(findLink('no link here'), isNull);
+      expect(findLink('mail me@x.com/hi'), isNull);
+    });
+
+    test('single video links', () {
+      for (final u in [
+        'https://www.tiktok.com/@a/video/123',
+        'https://vm.tiktok.com/ZMabc/',
+        'https://www.instagram.com/reel/AbC-1/',
+        'https://youtu.be/abc',
+        'https://fb.watch/abc/',
+      ]) {
+        expect(isSingleVideoLink(Uri.parse(u)), isTrue, reason: u);
+      }
+      for (final u in ['https://www.tiktok.com/@a', 'https://www.youtube.com/@NASA/shorts', 'https://www.instagram.com/nasa/', 'https://www.instagram.com/p/abc/']) {
+        expect(isSingleVideoLink(Uri.parse(u)), isFalse, reason: u);
+      }
+    });
+
+    test('errors are explained', () {
+      expect(errorKey('ERROR: Unsupported URL: https://www.tiktok.com/@a/photo/1'), 'err_photo');
+      expect(errorKey('ERROR: [Instagram] x: Instagram sent an empty media response. Use --cookies'), 'needs_login');
+      expect(errorKey('ERROR: [twitter] 1: No video could be found in this tweet'), 'err_no_video');
+      expect(errorKey('ERROR: unable to download video data: HTTP Error 403: Forbidden'), 'err_blocked');
+      expect(errorKey('OSError: [Errno 28] No space left on device'), 'err_storage');
+      expect(errorKey('something odd'), isNull);
+    });
+
+    test('vertical videos are named by their width', () {
+      final info = MediaInfo.fromYtDlp('https://tiktok.com/x', {
+        'formats': [
+          {'height': 1280, 'width': 720, 'vcodec': 'h264', 'acodec': 'aac'},
+          {'height': 1024, 'width': 576, 'vcodec': 'h264', 'acodec': 'aac'},
+        ],
+      });
+      final video = info.options.where((o) => !o.isAudio).toList();
+      expect(video.map((o) => o.label), ['720p', '576p']);
+      expect(video.first.formatOptions.first[1], contains('[width<=720]'));
+    });
+
+    test('quick download picks quality without a lookup', () {
+      expect(quickPreferred('ask'), isNull);
+      expect(quickPreferred('360')!.formatOptions[1], ['-S', 'vcodec:h264,res:360,acodec:aac']);
+      expect(quickPreferred('mp3')!.kind, OptionKind.mp3);
+    });
+
+    test('photo posts', () {
+      expect(isPhotoPostLink(Uri.parse('https://www.instagram.com/p/AbC/')), isTrue);
+      expect(isPhotoPostLink(Uri.parse('https://www.tiktok.com/@a/photo/1')), isTrue);
+      expect(isPhotoPostLink(Uri.parse('https://www.instagram.com/reel/AbC/')), isFalse);
+      final tweet = parseTweet('{"user":{"screen_name":"a"},"mediaDetails":[{"type":"photo","media_url_https":"https://p/1.jpg"}]}');
+      expect(tweet!.items.single.url, 'https://p/1.jpg?name=orig');
+      expect(parseTweet('{"mediaDetails":[{"type":"video"}]}'), isNull);
+      expect(parseOpenGraph('<meta property="og:image" content="https://i.pinimg.com/736x/a.jpg">')!.items.single.url,
+          'https://i.pinimg.com/originals/a.jpg');
+      expect(parseOpenGraph('<meta property="og:video" content="x"><meta property="og:image" content="https://a/b.jpg">'),
+          isNull);
+    });
+
+    test('Instagram unlabelled file is the H.264 one', () {
+      final info = MediaInfo.fromYtDlp('https://instagram.com/reel/x', {
+        'extractor_key': 'Instagram',
+        'formats': [
+          {'format_id': 'dash-v', 'ext': 'mp4', 'width': 576, 'height': 1024, 'vcodec': 'vp09', 'acodec': 'none'},
+          {'format_id': '1', 'ext': 'mp4', 'url': 'https://cdn/x.mp4'},
+        ],
+      });
+      final best = info.options.first;
+      expect([best.label, best.h264, best.formatId], ['576p', true, '1']);
+      expect(best.formatOptions, [['-f', '1/b']]);
     });
 
     test('typed times', () {

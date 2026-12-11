@@ -3,7 +3,10 @@
 /// yt-dlp options.
 library;
 
+import 'photo_extractor.dart';
 import 'settings.dart';
+
+export 'photo_extractor.dart' show PhotoItem;
 
 enum OptionKind { video, mp3, m4a, original }
 
@@ -18,7 +21,23 @@ class QualityOption {
     this.h264 = true,
     this.sourceUrl,
     this.sizePlus = false,
+    this.portrait = false,
+    this.quick = false,
+    this.formatId,
+    this.sizeUrl,
   });
+
+  /// Download exactly this format (one the site doesn't describe).
+  final String? formatId;
+
+  /// A direct address to measure the size from, when the site doesn't state it.
+  final String? sizeUrl;
+
+  /// A vertical video: "720p" is then its width, not its height.
+  final bool portrait;
+
+  /// Offered before the lookup finishes: yt-dlp picks the closest quality itself.
+  final bool quick;
 
   final OptionKind kind;
 
@@ -34,6 +53,10 @@ class QualityOption {
         h264: h264,
         sourceUrl: sourceUrl,
         sizePlus: plus,
+        portrait: portrait,
+        quick: quick,
+        formatId: formatId,
+        sizeUrl: sizeUrl,
       );
 
   /// Shown as-is ("1080p", "MP3") unless [labelKey] names a translated label.
@@ -57,7 +80,21 @@ class QualityOption {
     switch (kind) {
       case OptionKind.video:
         if (sourceUrl != null) return const []; // a single direct file: take it as-is
-        final h = height == null ? '' : '[height<=$height]';
+        if (formatId != null) {
+          return [
+            ['-f', '$formatId/b'],
+          ];
+        }
+        if (quick) {
+          // -S "res" is the shorter side, so it works for vertical videos too.
+          final sort = height == null ? 'vcodec:h264,res,acodec:aac' : 'vcodec:h264,res:$height,acodec:aac';
+          return [
+            ['-f', 'bv*+ba/b'],
+            ['-S', sort],
+            ['--merge-output-format', 'mp4'],
+          ];
+        }
+        final h = height == null ? '' : '[${portrait ? 'width' : 'height'}<=$height]';
         final format = h264
             ? 'bv*$h$avc+ba[ext=m4a]/bv*$h$avc+ba/b$h$avc/bv*$h+ba/b$h/b'
             : 'bv*$h+ba/b$h/b';
@@ -196,6 +233,89 @@ bool isYouTubeVideo(Uri u) {
   return const {'shorts', 'live', 'embed'}.contains(p.first) && p.length >= 2;
 }
 
+/// A link that is certainly one video (not a profile or playlist), so it can be
+/// queued right away without looking it up first.
+bool isSingleVideoLink(Uri u) {
+  if (isYouTubeVideo(u)) return true;
+  final host = u.host.toLowerCase().replaceFirst(RegExp(r'^(www|m|mobile|web)\.'), '');
+  final path = u.path;
+  bool has(String pattern) => RegExp(pattern).hasMatch(path);
+  switch (host) {
+    case 'tiktok.com':
+      return has(r'^/(@[^/]+/video|t)/\w+');
+    case 'vm.tiktok.com' || 'vt.tiktok.com' || 'fb.watch':
+      return path.length > 1;
+    case 'instagram.com':
+      return has(r'/(reel|reels|tv)/[\w-]+'); // /p/ can be photos
+    case 'facebook.com':
+      return has(r'^/(reel|share/[rv])/') || has(r'/videos/') || (path.startsWith('/watch') && u.queryParameters.containsKey('v'));
+  }
+  return false;
+}
+
+/// The choices offered instantly, before yt-dlp has looked at the link.
+List<QualityOption> quickOptions() => [
+      QualityOption(kind: OptionKind.video, label: 'Best quality', labelKey: 'opt_best', quick: true),
+      QualityOption(kind: OptionKind.video, label: '720p', height: 720, quick: true),
+      QualityOption(kind: OptionKind.video, label: '480p', height: 480, quick: true),
+      QualityOption(kind: OptionKind.mp3, label: 'MP3', quick: true),
+      QualityOption(kind: OptionKind.m4a, label: 'M4A', quick: true),
+    ];
+
+/// The quick choice matching the "Default quality" setting, or null for "ask".
+QualityOption? quickPreferred(String pref) {
+  final all = quickOptions();
+  return switch (pref) {
+    'ask' => null,
+    'best' => all.first,
+    'mp3' => all[3],
+    'm4a' => all[4],
+    _ => QualityOption(kind: OptionKind.video, label: '${pref}p', height: int.tryParse(pref), quick: true),
+  };
+}
+
+/// Which translated message explains a yt-dlp error; null to show it as it is.
+String? errorKey(String raw) {
+  final m = raw.toLowerCase();
+  bool has(List<String> parts) => parts.any(m.contains);
+  if (has(['no space left', 'enospc'])) return 'err_storage';
+  if (m.contains('unsupported url') && m.contains('/photo/')) return 'err_photo';
+  if (has(['no video could be found', 'no video found', 'there is no video'])) return 'err_no_video';
+  if (has(['private video', 'is private', 'private account'])) return 'err_private';
+  if (has([
+    'log in', 'logged-in', 'login required', 'sign in', 'cookies', 'authentication', 'empty media response',
+    'age-restricted', 'confirm your age',
+  ])) {
+    return 'needs_login';
+  }
+  if (has(['not available in your country', 'geo restrict', 'geo-restrict'])) return 'err_region';
+  if (has(['video unavailable', 'removed', 'does not exist', 'http error 404', 'not found'])) return 'err_gone';
+  if (m.contains('unsupported url')) return 'err_unsupported';
+  if (has(['http error 403', 'http error 429', 'rate-limit', 'rate limit', 'ip address is blocked'])) return 'err_blocked';
+  if (has([
+    'timed out', 'connection reset', 'connection aborted', 'unable to download', 'name resolution',
+    'unable to resolve', 'no address associated', 'network is unreachable', 'remote end closed',
+  ])) {
+    return 'err_network';
+  }
+  return null;
+}
+
+/// The first link in shared text such as "Watch this! https://…", also when the
+/// "https://" is missing ("vm.tiktok.com/abc").
+String? findLink(String text) {
+  var link = RegExp(r'https?://[^\s<>"]+', caseSensitive: false).firstMatch(text)?.group(0);
+  if (link == null) {
+    final bare = RegExp(
+      r'(?<![\w@.])((?:www\.|m\.|vm\.|vt\.)?(?:youtube\.com|youtu\.be|tiktok\.com|instagram\.com|facebook\.com|fb\.watch|x\.com|twitter\.com)/[^\s<>"]+)',
+      caseSensitive: false,
+    ).firstMatch(text)?.group(1);
+    if (bare != null) link = 'https://$bare';
+  }
+  // Punctuation that belongs to the sentence, not the link.
+  return link?.replaceFirst(RegExp(r'[.,;:!?)\]}»…،。]+$'), '');
+}
+
 T? _first<T>(Iterable<T> items, bool Function(T) test) {
   for (final i in items) {
     if (test(i)) return i;
@@ -280,7 +400,11 @@ class MediaInfo {
     this.entries = const [],
     this.subtitles = const [],
     this.language,
+    this.photos = const [],
   });
+
+  /// Pictures of a photo post; empty for videos.
+  final List<PhotoItem> photos;
 
   /// Spoken language yt-dlp reports ("en"), if any.
   final String? language;
@@ -310,7 +434,7 @@ class MediaInfo {
   bool get isPlaylist => entries.isNotEmpty;
 
   /// Can be trimmed: a single yt-dlp video with a known length.
-  bool get canTrim => !direct && !viaBrowser && !isPlaylist && (durationSeconds ?? 0) > 1;
+  bool get canTrim => !direct && !viaBrowser && !isPlaylist && photos.isEmpty && (durationSeconds ?? 0) > 1;
 
   /// Builds the quality list (or playlist) from yt-dlp's `-J` JSON.
   factory MediaInfo.fromYtDlp(String url, Map<String, dynamic> j, {String? infoJsonPath}) {
@@ -352,9 +476,21 @@ class MediaInfo {
     final m4a = audioOnly.where((f) => f['ext'] == 'm4a').toList();
     final m4aSize = m4a.isEmpty ? audioSize : sizeOf(m4a.first);
 
+    // Quality is named by the shorter side: a 720×1280 TikTok is "720p".
+    var portrait = false;
+    int shortSide(Map<String, dynamic> f) {
+      final h = (f['height'] as num).toInt();
+      final w = (f['width'] as num?)?.toInt() ?? 0;
+      if (w > 0 && w < h) {
+        portrait = true;
+        return w;
+      }
+      return h;
+    }
+
     final byHeight = <int, List<Map<String, dynamic>>>{};
     for (final f in formats.where(hasVideo)) {
-      byHeight.putIfAbsent((f['height'] as num).toInt(), () => []).add(f);
+      byHeight.putIfAbsent(shortSide(f), () => []).add(f);
     }
     final heights = byHeight.keys.where((h) => h >= 144).toList()..sort((a, b) => b.compareTo(a));
 
@@ -372,7 +508,25 @@ class MediaInfo {
         height: h,
         sizeBytes: size,
         h264: h264.isNotEmpty,
+        portrait: portrait,
       ));
+    }
+
+    if (j['extractor_key'] == 'Instagram' && options.isNotEmpty) {
+      final plain = formats.where((f) =>
+          f['ext'] == 'mp4' && f['vcodec'] == null && f['height'] == null && '${f['url']}'.startsWith('https'));
+      if (plain.isNotEmpty) {
+        // It matches the largest listed size.
+        final top = options.first;
+        options[0] = QualityOption(
+          kind: OptionKind.video,
+          label: top.label,
+          height: top.height,
+          portrait: top.portrait,
+          formatId: '${plain.first['format_id']}',
+          sizeUrl: '${plain.first['url']}',
+        );
+      }
     }
 
     if (options.isEmpty) {
@@ -520,6 +674,8 @@ class SavedItem {
   final String? thumbnail;
   final bool isAudio;
 
+  bool get isImage => mime.startsWith('image/');
+
   /// "youtube", "instagram", … from the source link (empty if unknown).
   String get site {
     final host = Uri.tryParse(sourceUrl)?.host.toLowerCase() ?? '';
@@ -557,7 +713,7 @@ class SavedItem {
       );
 }
 
-enum LibraryType { all, video, audio }
+enum LibraryType { all, video, audio, photo }
 
 enum LibrarySort { newest, oldest, largest, name }
 
@@ -570,7 +726,8 @@ List<SavedItem> filterLibrary(
 }) {
   final q = query.trim().toLowerCase();
   final out = items.where((i) {
-    if (type == LibraryType.video && i.isAudio) return false;
+    if (type == LibraryType.video && (i.isAudio || i.isImage)) return false;
+    if (type == LibraryType.photo && !i.isImage) return false;
     if (type == LibraryType.audio && !i.isAudio) return false;
     if (q.isEmpty) return true;
     return i.title.toLowerCase().contains(q) || i.site.contains(q) || i.quality.toLowerCase().contains(q);

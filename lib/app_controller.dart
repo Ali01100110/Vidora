@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 
 import 'l10n.dart';
 import 'models.dart';
+import 'photo_extractor.dart';
 import 'native_bridge.dart';
 import 'settings.dart';
 import 'video_downloader.dart';
@@ -24,6 +25,10 @@ class AppController extends ChangeNotifier {
   // ---- link lookup
   Phase phase = Phase.idle;
   MediaInfo? info;
+
+  /// Title and thumbnail that arrived before the lookup (TikTok), and the link being looked up.
+  MediaInfo? preview;
+  String? pendingUrl;
   String detail = '';
   TrimRange? trim; // part of the current video to download (null = all)
   SubtitleTrack? subtitle; // subtitles to embed in this download (null = none)
@@ -70,7 +75,9 @@ class AppController extends ChangeNotifier {
     appVersion = await _native.appVersion();
     notifyListeners();
     await _native.warmUp();
-    if (settings.updateDue) await updateYtDlp();
+    if (settings.updateDue) {
+      unawaited(Future.delayed(const Duration(seconds: 45), () => busy ? null : updateYtDlp()));
+    }
     ytDlpVersion ??= await _native.version();
     notifyListeners();
   }
@@ -103,6 +110,8 @@ class AppController extends ChangeNotifier {
     selected.clear();
     entryInfo.clear();
     _generation++;
+    preview = null;
+    pendingUrl = url;
 
     if ((VideoDownloader.isDirectVideoLink(uri) && !forceYtDlp) || !_native.isSupported) {
       info = MediaInfo(
@@ -118,13 +127,42 @@ class AppController extends ChangeNotifier {
 
     if (isYouTubeVideo(uri) && !forceYtDlp) return _fetchYouTube(url);
 
+    var link = url;
+    if (isShortLink(uri) || isPhotoPostLink(uri)) {
+      phase = Phase.fetching;
+      info = null;
+      loadingMore = false;
+      detail = t('getting_details');
+      final gen = _generation;
+      notifyListeners();
+      link = await resolveLink(url);
+      if (gen != _generation) return null;
+      if (isPhotoPostLink(Uri.parse(link))) {
+        final post = await fetchPhotos(link);
+        if (gen != _generation) return null;
+        // A post with only videos is better handled by yt-dlp.
+        if (post != null && post.items.any((p) => !p.isVideo)) return _showPhotos(link, post);
+      }
+    }
+
     phase = Phase.fetching;
     info = null;
     loadingMore = false;
     detail = t('getting_details');
+    final gen = _generation;
     notifyListeners();
+    if (uri.host.contains('tiktok.com')) {
+      unawaited(_native.tiktokPreview(url).then((p) {
+        if (gen == _generation && phase == Phase.fetching && p != null) {
+          preview = p;
+          notifyListeners();
+        }
+      }));
+    }
     try {
-      info = await _native.getInfo(url);
+      final found = await _native.getInfo(link);
+      if (gen != _generation) return null; // another link, or already downloading
+      info = found;
       if (info!.isPlaylist) {
         if (info!.entries.isEmpty) throw DownloadException(t('playlist_empty'));
         selected.addAll(List.generate(info!.entries.length, (i) => i));
@@ -132,13 +170,21 @@ class AppController extends ChangeNotifier {
       phase = Phase.choosing;
       notifyListeners();
       if (info!.isPlaylist) _resolveEntries();
+      if (info!.options.any((o) => o.sizeUrl != null)) unawaited(_measureDirectSizes());
       return null;
     } on YtDlpException catch (e) {
       // yt-dlp was blocked (often Instagram/Facebook asking for a login):
       // load the page like a normal logged-out browser and look for the video.
+      if (gen != _generation) return null;
       detail = t('trying_another_way');
       notifyListeners();
+      if (mayBePhotoLink(Uri.parse(link))) {
+        final post = await fetchPhotos(link);
+        if (gen != _generation) return null;
+        if (post != null) return _showPhotos(link, post);
+      }
       final viaBrowser = await _native.browserExtract(url);
+      if (gen != _generation) return null;
       if (viaBrowser != null) {
         info = viaBrowser;
         phase = Phase.choosing;
@@ -148,8 +194,9 @@ class AppController extends ChangeNotifier {
       }
       phase = Phase.idle;
       notifyListeners();
-      return _looksLikeLogin(e.message) ? t('needs_login') : e.message;
+      return e.message;
     } on DownloadException catch (e) {
+      if (gen != _generation) return null;
       phase = Phase.idle;
       notifyListeners();
       return e.message;
@@ -195,7 +242,10 @@ class AppController extends ChangeNotifier {
     });
 
     full.then((r) async {
-      if (gen != _generation) return;
+      if (gen != _generation) {
+        done(); // replaced by another link or a quick download
+        return;
+      }
       if (r is MediaInfo) {
         if (subtitle != null && !r.subtitles.contains(subtitle)) subtitle = null;
         info = r;
@@ -216,8 +266,7 @@ class AppController extends ChangeNotifier {
           info = null;
           phase = Phase.idle;
           notifyListeners();
-          final msg = r is DownloadException ? r.message : '$r';
-          done(_looksLikeLogin(msg) ? t('needs_login') : msg);
+          done(r is DownloadException ? r.message : '$r');
         }
       }
       if (!fullDone.isCompleted) fullDone.complete();
@@ -225,13 +274,91 @@ class AppController extends ChangeNotifier {
     return first.future;
   }
 
-  static bool _looksLikeLogin(String m) {
-    final l = m.toLowerCase();
-    return l.contains('login') || l.contains('log in') || l.contains('cookies') ||
-        l.contains('sign in') || l.contains('rate-limit') || l.contains('not available');
+  String? _showPhotos(String url, PhotoPost post) {
+    info = MediaInfo(
+      url: url,
+      title: post.title,
+      thumbnail: post.items.first.thumbnail,
+      options: const [],
+      photos: post.items,
+    );
+    selected.addAll(List.generate(post.items.length, (i) => i));
+    phase = Phase.choosing;
+    notifyListeners();
+    return null;
+  }
+
+  void togglePhoto(int i) {
+    selected.contains(i) ? selected.remove(i) : selected.add(i);
+    notifyListeners();
+  }
+
+  /// Queues the ticked pictures. Returns an error message, or null.
+  Future<String?> downloadPhotos() async {
+    final current = info;
+    if (current == null) return t('nothing_to_download');
+    final picked = selected.toList()..sort();
+    if (picked.isEmpty) return t('nothing_selected');
+    try {
+      for (final i in picked) {
+        final p = current.photos[i];
+        await _native.enqueue(
+          url: p.url,
+          options: const [],
+          title: current.photos.length == 1 ? current.title : '${current.title} ${i + 1}',
+          thumbnail: p.thumbnail,
+          quality: t(p.isVideo ? 'video' : 'photo'),
+          audio: false,
+          treeUri: p.isVideo ? settings.videoFolder?.uri : null,
+          source: current.url,
+          image: !p.isVideo,
+        );
+      }
+    } on DownloadException catch (e) {
+      return e.message;
+    }
+    clear();
+    return null;
+  }
+
+  /// True while a single video is still being looked up: [downloadQuick] works already.
+  bool get canQuickDownload {
+    final url = pendingUrl;
+    final waiting = phase == Phase.fetching || (loadingMore && (info?.options.isEmpty ?? true));
+    return waiting && url != null && isSingleVideoLink(Uri.parse(url));
+  }
+
+  /// Queues [url] without waiting for a lookup; the queue fills in the details.
+  Future<String?> downloadQuick(QualityOption option, {String? link}) async {
+    final url = link ?? pendingUrl;
+    if (url == null) return t('nothing_to_download');
+    final known = info ?? preview;
+    final host = Uri.parse(url).host.replaceFirst('www.', '');
+    try {
+      await _native.enqueue(
+        url: url,
+        options: buildYtDlpOptions(option, settings),
+        title: known?.title ?? '${t('video_from')} $host',
+        thumbnail: known?.thumbnail,
+        quality: optionLabel(option),
+        audio: option.isAudio,
+        treeUri: _folderFor(option)?.uri,
+        source: url,
+        needsDetails: true,
+      );
+      _generation++; // the lookup still running no longer matters
+      clear();
+      phase = Phase.idle;
+      notifyListeners();
+      return null;
+    } on DownloadException catch (e) {
+      return e.message;
+    }
   }
 
   void clear() {
+    preview = null;
+    pendingUrl = null;
     info = null;
     loadingMore = false;
     if (_fullDone?.isCompleted == false) _fullDone!.complete();
@@ -365,7 +492,7 @@ class AppController extends ChangeNotifier {
     final current = info;
     if (current == null) return;
     final gen = _generation;
-    final urls = current.options.map((o) => o.sourceUrl).whereType<String>().toSet();
+    final urls = current.options.map((o) => o.sourceUrl ?? o.sizeUrl).whereType<String>().toSet();
     final sizes = <String, int?>{};
     await Future.wait(urls.map((u) async => sizes[u] = await _native.contentLength(u)));
     if (gen != _generation || info != current) return;
@@ -378,9 +505,12 @@ class AppController extends ChangeNotifier {
       site: current.site,
       direct: current.direct,
       viaBrowser: current.viaBrowser,
+      infoJsonPath: current.infoJsonPath,
+      language: current.language,
+      subtitles: current.subtitles,
       options: [
         for (final o in current.options)
-          o.isAudio || o.sourceUrl == null || o.sizeBytes != null ? o : o.withSize(sizes[o.sourceUrl]),
+          o.isAudio || o.sizeBytes != null ? o : o.withSize(sizes[o.sourceUrl ?? o.sizeUrl]),
       ],
     );
     notifyListeners();

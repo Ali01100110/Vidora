@@ -246,7 +246,10 @@ class NativeHandler(private val activity: Activity, messenger: BinaryMessenger) 
             audio = call.argument<Boolean>("audio") ?: false,
             treeUri = call.argument<String>("treeUri"),
             source = call.argument<String>("source") ?: "",
-        )
+        ).apply {
+            needsDetails = call.argument<Boolean>("needsDetails") ?: false
+            image = call.argument<Boolean>("image") ?: false
+        }
         val start = {
             try {
                 JobManager.enqueue(activity, job)

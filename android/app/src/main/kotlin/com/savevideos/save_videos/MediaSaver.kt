@@ -34,12 +34,21 @@ object MediaSaver {
         "m4a", "aac" -> "audio/mp4"
         "opus", "ogg" -> "audio/ogg"
         "wav" -> "audio/wav"
+        "jpg", "jpeg" -> "image/jpeg"
+        "png" -> "image/png"
+        "webp" -> "image/webp"
+        "gif" -> "image/gif"
         else -> "application/octet-stream"
     }
 
     /** "Title [abc123].mp4" → "Title.mp4" */
     fun displayName(file: File): String =
         file.name.replace(Regex(" \\[[^\\]]+\\](?=\\.\\w+$)"), "")
+
+    fun titledName(title: String, file: File): String {
+        val clean = title.replace(Regex("[\\\\/:*?\"<>|\\n\\r\\t]"), " ").trim().take(80)
+        return "${clean.ifEmpty { "Vidora" }}.${file.extension}"
+    }
 
     /**
      * Saves [file] and returns a content:// URI the app can open later.
@@ -60,12 +69,19 @@ object MediaSaver {
                 return doc.toString()
             }
 
-            val folder = if (audio) Environment.DIRECTORY_MUSIC else Environment.DIRECTORY_MOVIES
+            val image = mime.startsWith("image/")
+            val folder = when {
+                image -> Environment.DIRECTORY_PICTURES
+                audio -> Environment.DIRECTORY_MUSIC
+                else -> Environment.DIRECTORY_MOVIES
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val collection = if (audio)
-                    MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-                else
-                    MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                val volume = MediaStore.VOLUME_EXTERNAL_PRIMARY
+                val collection = when {
+                    image -> MediaStore.Images.Media.getContentUri(volume)
+                    audio -> MediaStore.Audio.Media.getContentUri(volume)
+                    else -> MediaStore.Video.Media.getContentUri(volume)
+                }
                 val values = ContentValues().apply {
                     put(MediaStore.MediaColumns.DISPLAY_NAME, name)
                     put(MediaStore.MediaColumns.MIME_TYPE, mime)
@@ -166,6 +182,7 @@ object MediaSaver {
         }
         scan(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, Environment.DIRECTORY_MOVIES, false)
         scan(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, Environment.DIRECTORY_MUSIC, true)
+        scan(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, Environment.DIRECTORY_PICTURES, false)
         return out
     }
 }

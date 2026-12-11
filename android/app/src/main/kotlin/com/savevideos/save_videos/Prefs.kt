@@ -7,7 +7,7 @@ import org.json.JSONObject
 import java.io.File
 
 /** Download settings the Flutter app saves in app_flutter/settings.json. */
-data class DlPrefs(val wifiOnly: Boolean, val parallel: Int)
+data class DlPrefs(val wifiOnly: Boolean, val parallel: Int, val autoUpdate: Boolean = true)
 
 object Prefs {
     fun load(ctx: Context): DlPrefs = try {
@@ -16,6 +16,7 @@ object Prefs {
         DlPrefs(
             wifiOnly = j.optBoolean("wifiOnly", false),
             parallel = j.optInt("parallel", 2).coerceIn(1, 3),
+            autoUpdate = j.optBoolean("autoUpdate", true),
         )
     } catch (e: Exception) {
         DlPrefs(false, 2)

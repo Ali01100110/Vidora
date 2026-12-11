@@ -44,7 +44,37 @@ object Ytdl {
      * but YouTube only gives it 360p + audio. The app shows that first, then the
      * full lookup's list when it arrives.
      */
-    fun getInfo(ctx: Context, url: String, fast: Boolean = false): Map<String, String> {
+    fun getInfo(ctx: Context, url: String, fast: Boolean = false): Map<String, String> =
+        try {
+            lookUp(ctx, url, fast)
+        } catch (e: Exception) {
+            // Sites change often: an out-of-date engine is the usual reason a link isn't recognised.
+            if (fast || !looksOutdated(e.message.orEmpty()) || !updateIfStale(ctx)) throw e
+            Log.i("SaveVideos", "lookup failed (${shortError(e)}): engine updated, trying again")
+            lookUp(ctx, url, fast)
+        }
+
+    fun looksOutdated(message: String) = !message.contains("/photo/") && listOf(
+        "Unable to extract", "Unsupported URL", "HTTP Error 403", "Sign in to confirm", "nsig",
+        "Please report this issue",
+    ).any { message.contains(it, ignoreCase = true) }
+
+    @Volatile private var lastUpdate = 0L
+
+    /** Updates yt-dlp unless that happened in the last hour (or updates are off). True if it ran. */
+    @Synchronized
+    fun updateIfStale(ctx: Context): Boolean {
+        if (!Prefs.load(ctx).autoUpdate || System.currentTimeMillis() - lastUpdate < 3_600_000) return false
+        return try {
+            update(ctx, true)
+            true
+        } catch (e: Exception) {
+            Log.w("SaveVideos", "engine update failed", e)
+            false
+        }
+    }
+
+    private fun lookUp(ctx: Context, url: String, fast: Boolean): Map<String, String> {
         ensureInit(ctx)
         val json = lock.read {
             val request = YoutubeDLRequest(url).apply {
@@ -99,6 +129,9 @@ object Ytdl {
             addOption("--no-mtime")
             addOption("--no-warnings")
             addOption("--concurrent-fragments", "4")
+            addOption("--retries", "5")
+            addOption("--fragment-retries", "5")
+            addOption("--extractor-retries", "3")
             addOption("--socket-timeout", "20")
             addOption("--cache-dir", cacheDir(ctx))
             addOption("-o", "${outDir.absolutePath}/%(title).80B [%(id)s].%(ext)s")
@@ -132,7 +165,9 @@ object Ytdl {
         ensureInit(ctx)
         val channel = if (nightly) YoutubeDL.UpdateChannel.NIGHTLY else YoutubeDL.UpdateChannel.STABLE
         return lock.write {
-            YoutubeDL.getInstance().updateYoutubeDL(ctx.applicationContext, channel)?.toString() ?: "UNKNOWN"
+            YoutubeDL.getInstance().updateYoutubeDL(ctx.applicationContext, channel)?.toString().also {
+                lastUpdate = System.currentTimeMillis()
+            } ?: "UNKNOWN"
         }
     }
 
